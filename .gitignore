@@ -1,0 +1,55 @@
+# Gradle
+.gradle/
+build/
+**/build/
+local.properties
+.kotlin/
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.cxx/
+.externalNativeBuild/
+captures/
+
+# OS
+.DS_Store
+Thumbs.db
+._*
+
+# Output
+*.apk
+*.aab
+*.aar
+*.dex
+dist/
+release/
+
+# Signing
+keystore.properties
+*.jks
+*.keystore
+
+# Secrets
+.env
+.env.*
+
+# Logs
+*.log
+hs_err_*
+
+# Local JDK / Python
+.jdk/
+.venv/
+venv/
+__pycache__/
+*.pyc
+node_modules/
+
+# Build artifacts
+.build_*
+
+# Local dev tools (large binaries / test captures)
+scrcpy_plugin/tools/bin/
+scrcpy_plugin/tools/screenshots/

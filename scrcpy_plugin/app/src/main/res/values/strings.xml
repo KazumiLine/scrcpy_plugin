@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Scrcpy Plugin</string>
+    <string name="xposed_description">PC→device microphone uplink for scrcpy protocol. No local mic.</string>
+    <string name="notif_channel">Scrcpy uplink</string>
+    <string name="notif_running">Waiting for PC client (adb forward tcp:27184)</string>
+</resources>

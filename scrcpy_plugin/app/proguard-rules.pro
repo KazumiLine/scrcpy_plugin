@@ -1,0 +1,3 @@
+-keep class io.mo.scrcpy_plugin.xposed.** { *; }
+-dontwarn io.github.libxposed.api.**
+-dontwarn de.robv.android.xposed.**

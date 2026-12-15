@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">VoiceCaptureFix</string>
+    <string name="xposed_description">將 VoIP 通話音訊改走一般媒體路由，讓 scrcpy 的 playback 與 REMOTE_SUBMIX (output) 都能轉發。</string>
+</resources>

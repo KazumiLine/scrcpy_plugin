@@ -1,0 +1,19 @@
+[versions]
+agp = "8.13.2"
+kotlin = "2.1.0"
+lifecycle = "2.8.7"
+coroutines = "1.9.0"
+
+[libraries]
+androidx-core-ktx = { module = "androidx.core:core-ktx", version = "1.15.0" }
+androidx-lifecycle-service = { module = "androidx.lifecycle:lifecycle-service", version.ref = "lifecycle" }
+coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
+coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
+libxposed-api = { module = "io.github.libxposed:api", version = "101.0.1" }
+legacy-xposed-api = { module = "de.robv.android.xposed:api", version = "82" }
+shadowhook = { module = "com.bytedance.android:shadowhook", version = "1.0.10" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+android-library = { id = "com.android.library", version.ref = "agp" }
+kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }

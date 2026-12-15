@@ -1,0 +1,7 @@
+# GlassMic Scrcpy uplink client
+opuslib>=3.0.1
+numpy>=1.24
+sounddevice>=0.4.6
+# Integrated client red-video uplink (also used by tools/send_red_uplink.py)
+av>=12.0.0
+# Standalone video client still uses system ffmpeg (brew/apt).

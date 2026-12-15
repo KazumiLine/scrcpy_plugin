@@ -1,0 +1,46 @@
+# Gradle
+.gradle/
+build/
+**/build/
+local.properties
+
+# IDE
+.idea/
+*.iml
+.kotlin/
+.cxx/
+captures/
+app/debug/
+diag-*/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Output
+*.apk
+*.aab
+*.aar
+*.dex
+release/
+
+# Signing
+keystore.properties
+*.jks
+*.keystore
+
+# Logs
+*.log
+hs_err_*
+
+# Local JDK / venv
+.jdk/
+client/.venv/
+
+# Build artifacts at repo root
+.build_*
+dist/
+
+# Local dev tools (large binaries / test captures)
+tools/bin/
+tools/screenshots/
