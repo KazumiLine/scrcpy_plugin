@@ -7,6 +7,7 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.telecom.Connection
 import android.os.Build
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
@@ -44,6 +45,10 @@ object CapturePolicyHooks {
         hookAudioManagerSetAllowedCapturePolicy()
         hookAudioFocus()
         hookCommunicationRouting()
+        hookPreferredDevice()
+        hookBluetoothScoOn()
+        hookAudioRecordBuilderSetAudioSource()
+        hookObserveOnly()
         XposedBridge.log("$TAG: Java capture-policy hooks ready ($pkg)")
     }
 
@@ -423,5 +428,133 @@ object CapturePolicyHooks {
         }
 
         XposedBridge.log("$TAG: communication routing forced to media output")
+    }
+
+    /**
+     * WhatsApp pins tracks/records to a specific AudioDeviceInfo (earpiece / BT) via
+     * setPreferredDevice, which bypasses the media-route override above.
+     * Ignore the request (return true) so the default media route stays in effect;
+     * same policy as setCommunicationDevice.
+     */
+    private fun hookPreferredDevice() {
+        runCatching {
+            XposedHelpers.findAndHookMethod(
+                AudioTrack::class.java,
+                "setPreferredDevice",
+                AudioDeviceInfo::class.java,
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        val dev = param.args[0] as? AudioDeviceInfo
+                        param.result = true
+                        XposedBridge.log(
+                            "$TAG: AudioTrack.setPreferredDevice ignored (type=${dev?.type}, id=${dev?.id})"
+                        )
+                    }
+                }
+            )
+        }.onFailure {
+            XposedBridge.log("$TAG: AudioTrack.setPreferredDevice hook skipped: ${it.message}")
+        }
+
+        runCatching {
+            XposedHelpers.findAndHookMethod(
+                AudioRecord::class.java,
+                "setPreferredDevice",
+                AudioDeviceInfo::class.java,
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        val dev = param.args[0] as? AudioDeviceInfo
+                        param.result = true
+                        XposedBridge.log(
+                            "$TAG: AudioRecord.setPreferredDevice ignored (type=${dev?.type}, id=${dev?.id})"
+                        )
+                    }
+                }
+            )
+        }.onFailure {
+            XposedBridge.log("$TAG: AudioRecord.setPreferredDevice hook skipped: ${it.message}")
+        }
+    }
+
+    /** startBluetoothSco is already ignored; also ignore setBluetoothScoOn(true). */
+    private fun hookBluetoothScoOn() {
+        runCatching {
+            XposedHelpers.findAndHookMethod(
+                AudioManager::class.java,
+                "setBluetoothScoOn",
+                Boolean::class.javaPrimitiveType,
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        val on = param.args[0] as Boolean
+                        if (on) {
+                            param.result = null
+                            XposedBridge.log("$TAG: AudioManager.setBluetoothScoOn(true) ignored (media route forced)")
+                        }
+                    }
+                }
+            )
+        }.onFailure {
+            XposedBridge.log("$TAG: setBluetoothScoOn hook skipped: ${it.message}")
+        }
+    }
+
+    /** Builder path counterpart of the AudioRecord constructor hook. */
+    private fun hookAudioRecordBuilderSetAudioSource() {
+        runCatching {
+            XposedHelpers.findAndHookMethod(
+                AudioRecord.Builder::class.java,
+                "setAudioSource",
+                Int::class.javaPrimitiveType,
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        val source = param.args[0] as Int
+                        if (source == MediaRecorder.AudioSource.VOICE_COMMUNICATION) {
+                            param.args[0] = MediaRecorder.AudioSource.MIC
+                            XposedBridge.log("$TAG: AudioRecord.Builder.setAudioSource VOICE_COMMUNICATION -> MIC")
+                        }
+                    }
+                }
+            )
+        }.onFailure {
+            XposedBridge.log("$TAG: AudioRecord.Builder.setAudioSource hook skipped: ${it.message}")
+        }
+    }
+
+    /** Log-only hooks (no behavior change) to gather evidence for later rounds. */
+    private fun hookObserveOnly() {
+        runCatching {
+            XposedHelpers.findAndHookMethod(
+                AudioAttributes.Builder::class.java,
+                "setFlags",
+                Int::class.javaPrimitiveType,
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        val flags = param.args[0] as Int
+                        XposedBridge.log(
+                            "$TAG: [observe] AudioAttributes.Builder.setFlags 0x${Integer.toHexString(flags)}"
+                        )
+                    }
+                }
+            )
+        }.onFailure {
+            XposedBridge.log("$TAG: setFlags observe hook skipped: ${it.message}")
+        }
+
+        runCatching {
+            XposedHelpers.findAndHookMethod(
+                Connection::class.java,
+                "setAudioModeIsVoip",
+                Boolean::class.javaPrimitiveType,
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        XposedBridge.log(
+                            "$TAG: [observe] Connection.setAudioModeIsVoip(${param.args[0]})"
+                        )
+                    }
+                }
+            )
+        }.onFailure {
+            XposedBridge.log("$TAG: setAudioModeIsVoip observe hook skipped: ${it.message}")
+        }
     }
 }

@@ -7,7 +7,7 @@
 | [`scrcpy_plugin/`](scrcpy_plugin/) | `io.mo.scrcpy_plugin` | 1.0.1 (versionCode 2) | 主模組：LSPosed 虛擬麥克風 + 相機，PC uplink（模組 `app`、`xposed`、`core`、`client`） |
 | [`micdetector/`](micdetector/) | `io.mo.glassmic.micdetector` | 1.0 | 音訊注入驗證 APK |
 | [`cameradetector/`](cameradetector/) | `io.mo.scrcpy_plugin.cameradetector` | 1.0 | 相機注入驗證 APK |
-| [`voicecapturefix/`](voicecapturefix/) | `io.mo.voicecapturefix` | 1.1.0 (versionCode 2) | LSPosed 模組：修正 VoIP 音訊擷取政策（scrcpy audio_forward） |
+| [`voicecapturefix/`](voicecapturefix/) | `io.mo.voicecapturefix` | 1.1.1 (versionCode 3) | LSPosed 模組：修正 VoIP 音訊擷取政策（scrcpy audio_forward） |
 | [`runtime/`](runtime/) | `io.mo.scrcpy_plugin.runtime` | — | **已擱置** — Frida/ptrace 注入實驗版（失敗，保留參考） |
 
 ## 版本說明
