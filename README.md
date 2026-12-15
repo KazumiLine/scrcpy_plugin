@@ -34,7 +34,6 @@ PC 端 Python client 在 `scrcpy_plugin/client/`（見該目錄 README）。
 
 JDK 17+、Android SDK API 35、Build-Tools 35.0.0。主模組與 runtime 另需 CMake、NDK。
 
-若 `gradle.properties` 內的 `org.gradle.java.installations.paths` 指向 macOS Android Studio 的 JBR 路徑，在其他平台請自行調整或移除。
 
 詳見各子專案的 `README.md` / `AGENTS.md`。
 
