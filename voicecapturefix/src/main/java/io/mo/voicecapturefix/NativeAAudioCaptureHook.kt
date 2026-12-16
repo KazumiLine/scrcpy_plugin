@@ -9,6 +9,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  * - AAudioStreamBuilder_setUsage
  * - AAudioStreamBuilder_setAllowedCapturePolicy
  * - AAudioStreamBuilder_openStream (force ALLOW_CAPTURE_BY_ALL before open)
+ * Native OpenSL ES hooks (Oboe OpenSL fallback):
+ * - slCreateEngine (inline) -> engine/object/AndroidConfiguration vtable copies
+ *   rewriting STREAM_VOICE -> STREAM_MEDIA and VOICE_COMMUNICATION preset -> GENERIC
  */
 object NativeAAudioCaptureHook {
 
@@ -47,6 +50,17 @@ object NativeAAudioCaptureHook {
             return false
         }
 
+        val rcOpenSL = runCatching { nativeInstallOpenSL() }
+            .onFailure {
+                XposedBridge.log("$TAG: nativeInstallOpenSL throw: ${it.message}")
+                XposedBridge.log(it)
+            }
+            .getOrDefault(-1)
+        XposedBridge.log(
+            if (rcOpenSL == 0) "$TAG: OpenSL native hooks installed in $pkg"
+            else "$TAG: OpenSL native hooks skipped rc=$rcOpenSL"
+        )
+
         val rc = runCatching { nativeInstall() }
             .onFailure {
                 XposedBridge.log("$TAG: nativeInstall throw: ${it.message}")
@@ -64,4 +78,5 @@ object NativeAAudioCaptureHook {
     }
 
     private external fun nativeInstall(): Int
+    private external fun nativeInstallOpenSL(): Int
 }

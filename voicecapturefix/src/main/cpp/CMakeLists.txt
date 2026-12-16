@@ -9,6 +9,7 @@ find_package(shadowhook REQUIRED CONFIG)
 add_library(voicecapturefix_native SHARED
     capture_jni.cpp
     capture_aaudio.cpp
+    capture_opensl.cpp
 )
 
 target_include_directories(voicecapturefix_native PRIVATE
@@ -19,6 +20,7 @@ target_link_libraries(voicecapturefix_native
     PRIVATE
         shadowhook::shadowhook
         aaudio
+        OpenSLES
         log
 )
 
