@@ -57,14 +57,10 @@ object LegacyAudioRecordHook {
                     MicSessionTracker.onSessionStarted()
                 }
             }
-            XBridge.emitDeviceEvent(
-                appCtx,
-                type = DeviceEvent.TYPE_MIC,
-                action = DeviceEvent.ACTION_OPEN,
-                packageName = pkg,
+            MicEventRelay.onJavaStart(
+                appCtx, pkg,
                 sampleRate = record.sampleRate,
                 channels = record.channelCount,
-                api = "AudioRecord",
                 detail = "startRecording"
             )
         }
@@ -83,14 +79,7 @@ object LegacyAudioRecordHook {
             toRelease?.release()
             if (!wasOpened) return@hook
             MicSessionTracker.onSessionStopped()
-            XBridge.emitDeviceEvent(
-                appCtx,
-                type = DeviceEvent.TYPE_MIC,
-                action = DeviceEvent.ACTION_CLOSE,
-                packageName = pkg,
-                api = "AudioRecord",
-                detail = "stop"
-            )
+            MicEventRelay.onJavaStop(appCtx, pkg, detail = "stop")
         }
     }
 
@@ -111,14 +100,7 @@ object LegacyAudioRecordHook {
                 return@hook
             }
             MicSessionTracker.onSessionStopped()
-            XBridge.emitDeviceEvent(
-                appCtx,
-                type = DeviceEvent.TYPE_MIC,
-                action = DeviceEvent.ACTION_CLOSE,
-                packageName = pkg,
-                api = "AudioRecord",
-                detail = "release"
-            )
+            MicEventRelay.onJavaStop(appCtx, pkg, detail = "release")
         }
     }
 

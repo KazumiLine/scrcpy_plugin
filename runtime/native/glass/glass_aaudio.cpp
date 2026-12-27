@@ -7,6 +7,7 @@
 #include <shadowhook.h>
 
 #include <atomic>
+#include <chrono>
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
@@ -167,6 +168,24 @@ enum class FillResult { FILLED, PASS };
 //
 // block_wait_ms：0 表示完全非阻塞（callback / OpenSL / AudioRecord::read 覆寫路徑）；
 // >0 表示 AAudio 阻塞 read 路徑最多等待這麼久。
+// 開錄清舊資料：同一個輸入串流若超過 kStaleGapMs 沒有被讀取，視為新一段錄音開始，
+// 丟掉 ring 與 fd 內殘留的舊音訊（只保留之後新到的資料），避免播出先前累積的舊聲音。
+static constexpr int64_t kStaleGapMs = 300;
+static std::atomic<int64_t> g_last_fill_ms{0};
+
+static int64_t now_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+static void discard_stale_if_new_recording() {
+    const int64_t now = now_ms();
+    const int64_t prev = g_last_fill_ms.exchange(now, std::memory_order_relaxed);
+    if (prev == 0 || now - prev > kStaleGapMs) {
+        g_pump.discard_stale();
+    }
+}
+
 static FillResult fill_pcm_impl(
     void* buffer,
     aaudio_format_t dst_fmt,
@@ -195,6 +214,7 @@ static FillResult fill_pcm_impl(
 
     // decision == FILE
     if (!g_pump.has_source()) return FillResult::PASS;
+    discard_stale_if_new_recording();
     const PcmPump::Format src_fmt = g_pump.format();
     const int32_t src_channels = src_fmt.channels > 0 ? src_fmt.channels : 1;
     const int32_t src_sample_rate = src_fmt.sample_rate > 0 ? src_fmt.sample_rate : 48'000;

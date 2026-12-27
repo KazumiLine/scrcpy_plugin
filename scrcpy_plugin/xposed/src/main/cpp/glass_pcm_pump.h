@@ -60,6 +60,13 @@ public:
      */
     size_t pop_blocking(uint8_t* dst, size_t want_bytes, int32_t max_wait_ms);
 
+    /**
+     * 開錄清舊資料：丟掉 ring 內所有已緩衝資料，並要求 reader 線程把 fd 內
+     * 目前可讀的資料也丟掉（reader 在下一輪 poll 前完成，通常 < 1ms）。
+     * 不阻塞呼叫端。
+     */
+    void discard_stale();
+
     // ---- 測試/診斷用 ----
     size_t buffered_bytes() const;
     size_t capacity_bytes() const;
@@ -97,6 +104,7 @@ private:
     std::vector<uint8_t> partial_;       // reader 專用：不足一個 frame 的尾巴
 
     std::atomic<uint64_t> dropped_bytes_{0};
+    std::atomic<bool> discard_fd_requested_{false};
 };
 
 }  // namespace glass

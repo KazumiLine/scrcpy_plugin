@@ -30,6 +30,9 @@ import kotlin.concurrent.thread
 object NativeAAudioHook {
 
     private const val TAG = "ScrcpyPlugin-NativeAAudio"
+    private const val PCM_SOCKET_BUFFER_BYTES = 16 * 1024
+    private const val PCM_PIPE_BYTES = 16 * 1024
+    private const val F_SETPIPE_SZ = 1031
     private val installed = AtomicBoolean(false)
     @Volatile private var pollerStarted = false
     // 我们 detach fd 后 PFD 句柄就没了，只能用这两个值标记"native 端已经持有过哪种配置的 fd"
@@ -161,9 +164,13 @@ object NativeAAudioHook {
                     }
                     }
                     // 4.3 统计已在本轮开头 drain 並更新 native 活動狀態。
-                    // Do NOT emit mic open/close here: AudioRecord Java hooks own
-                    // lifecycle for this process. Heuristic stream_idle (~1.5s)
-                    // was falsely closing sessions while AudioRecord still recorded.
+                    // native（OpenSL / AAudio）錄音的開麥／關麥事件：native 由閒置轉為有活動送 open，
+                    // 閒置約 1.5s 送 close。MicEventCoordinator 與 Java AudioRecord 事件去重：
+                    // Java 已送 open 不重送；Java 仍在錄音時 native 閒置不送 close。
+                    MicEventRelay.onNativeState(
+                        ctx, pkg, nativeRecentlyActive,
+                        sampleRate = lastActiveSr, channels = lastActiveCh
+                    )
                 } catch (t: Throwable) {
                     android.util.Log.w(TAG, "poller iter error: ${t.message}")
                 }
@@ -215,6 +222,8 @@ object NativeAAudioHook {
         return runCatching {
             val sock = java.net.Socket()
             sock.tcpNoDelay = true
+            // 限制接收緩衝，避免本程序沒在錄音時 socket 堆積數秒舊音訊。
+            runCatching { sock.receiveBufferSize = PCM_SOCKET_BUFFER_BYTES }
             sock.connect(
                 java.net.InetSocketAddress("127.0.0.1", Constants.SCRCPY_PCM_FANOUT_TCP_PORT),
                 1_500
@@ -225,6 +234,7 @@ object NativeAAudioHook {
                 flush()
             }
             val pipe = android.os.ParcelFileDescriptor.createPipe()
+            shrinkPipe(pipe[0])
             val readPfd = pipe[0]
             val writePfd = pipe[1]
             thread(name = "scrcpy-pcm-bridge", isDaemon = true) {
@@ -274,6 +284,17 @@ object NativeAAudioHook {
             runCatching {
                 nativeDupFd(pfd.fileDescriptor).also { runCatching { pfd.close() } }
             }.getOrDefault(-1)
+        }
+    }
+
+    /** native 端近期是否有輸入活動（供 mic 事件去重判斷）。 */
+    fun isNativeRecentlyActive(): Boolean =
+        MicInjectPolicy.nativeRecentlyActive(micOpenEmitted, idlePolls)
+
+    /** 把 bridge pipe 容量縮到約 16KB，限制可堆積的舊資料。 */
+    private fun shrinkPipe(readEnd: android.os.ParcelFileDescriptor) {
+        runCatching {
+            android.system.Os.fcntlInt(readEnd.fileDescriptor, F_SETPIPE_SZ, PCM_PIPE_BYTES)
         }
     }
 

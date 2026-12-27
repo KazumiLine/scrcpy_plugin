@@ -169,6 +169,8 @@ size_t PcmPump::pop_nonblocking(uint8_t* dst, size_t want_bytes) {
     std::unique_lock<std::mutex> lk(ring_mutex_, std::try_to_lock);
     if (!lk.owns_lock()) return 0;  // 鎖被占用：本次當作 underrun，絕不等待
     if (!active_.load(std::memory_order_relaxed)) return 0;
+    // 開錄清舊資料尚未完成：本次當作 underrun（補舒適噪音），不交出舊資料。
+    if (discard_fd_requested_.load(std::memory_order_acquire)) return 0;
     return pop_locked(dst, want_bytes);
 }
 
@@ -177,6 +179,7 @@ size_t PcmPump::pop_blocking(uint8_t* dst, size_t want_bytes, int32_t max_wait_m
     if (!active_.load(std::memory_order_acquire)) return 0;
     if (max_wait_ms > kMaxBlockingWaitMs) max_wait_ms = kMaxBlockingWaitMs;
     std::unique_lock<std::mutex> lk(ring_mutex_);
+    if (discard_fd_requested_.load(std::memory_order_acquire)) return 0;
     if (size_ == 0 && max_wait_ms > 0 && active_.load(std::memory_order_relaxed) &&
         !eof_.load(std::memory_order_relaxed)) {
         const uint64_t gen = generation_.load(std::memory_order_relaxed);
@@ -187,6 +190,16 @@ size_t PcmPump::pop_blocking(uint8_t* dst, size_t want_bytes, int32_t max_wait_m
     }
     if (!active_.load(std::memory_order_relaxed)) return 0;
     return pop_locked(dst, want_bytes);
+}
+
+void PcmPump::discard_stale() {
+    {
+        std::lock_guard<std::mutex> lk(ring_mutex_);
+        if (size_ > 0) dropped_bytes_.fetch_add(size_, std::memory_order_relaxed);
+        head_ = 0;
+        size_ = 0;
+    }
+    discard_fd_requested_.store(true, std::memory_order_release);
 }
 
 size_t PcmPump::buffered_bytes() const {
@@ -205,7 +218,24 @@ void PcmPump::reader_loop(int fd, uint64_t generation) {
         std::lock_guard<std::mutex> lk(ring_mutex_);
         partial_.clear();
     }
+    auto drain_discard = [&]() {
+        if (!discard_fd_requested_.load(std::memory_order_acquire)) return;
+        uint8_t junk[8192];
+        for (;;) {
+            ssize_t r = ::read(fd, junk, sizeof(junk));
+            if (r > 0) continue;
+            if (r < 0 && errno == EINTR) continue;
+            break;
+        }
+        std::lock_guard<std::mutex> lk(ring_mutex_);
+        if (size_ > 0) dropped_bytes_.fetch_add(size_, std::memory_order_relaxed);
+        head_ = 0;
+        size_ = 0;
+        partial_.clear();
+        discard_fd_requested_.store(false, std::memory_order_release);
+    };
     while (!stop_.load(std::memory_order_acquire)) {
+        drain_discard();
         pollfd pfd{};
         pfd.fd = fd;
         pfd.events = POLLIN;
@@ -216,6 +246,7 @@ void PcmPump::reader_loop(int fd, uint64_t generation) {
             break;
         }
         if (pr == 0) continue;
+        drain_discard();
 
         bool end = false;
         // 把目前可讀的資料全部抽空，避免 pipe 積壓。

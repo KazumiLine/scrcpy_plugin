@@ -24,6 +24,10 @@ import kotlin.concurrent.thread
 class PcmFanoutServer(private val publisher: SharedPcmPublisher) {
 
     private val running = AtomicBoolean(false)
+
+    companion object {
+        private const val PCM_SEND_BUFFER_BYTES = 16 * 1024
+    }
     @Volatile private var serverSocket: ServerSocket? = null
     @Volatile private var acceptThread: Thread? = null
 
@@ -66,6 +70,10 @@ class PcmFanoutServer(private val publisher: SharedPcmPublisher) {
     private fun handleClient(client: Socket) {
         try {
             client.tcpNoDelay = true
+            // 限制傳送緩衝：consumer 沒在讀時，kernel 最多只排約 16KB（≈170ms @48k mono），
+            // 之後寫入端阻塞、由 SharedPcmPublisher 的 DROP_OLDEST 佇列丟舊，
+            // 避免未讀取的 consumer 堆積數秒舊音訊。正常即時讀取不受影響。
+            runCatching { client.sendBufferSize = PCM_SEND_BUFFER_BYTES }
             client.soTimeout = 5_000
             val input = DataInputStream(client.getInputStream())
             val sampleRate = input.readInt().coerceIn(8_000, 192_000)

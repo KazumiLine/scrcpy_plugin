@@ -297,14 +297,10 @@ object AudioRecordHook {
                 }
             }
         }
-        XBridge.emitDeviceEvent(
-            appCtx,
-            type = DeviceEvent.TYPE_MIC,
-            action = DeviceEvent.ACTION_OPEN,
-            packageName = pkg,
+        MicEventRelay.onJavaStart(
+            appCtx, pkg,
             sampleRate = record?.sampleRate ?: 0,
             channels = record?.channelCount ?: 0,
-            api = "AudioRecord",
             detail = "startRecording"
         )
         return HookDecision.Proceed
@@ -331,14 +327,7 @@ object AudioRecordHook {
         toRelease?.release()
         if (wasOpened) {
             MicSessionTracker.onSessionStopped()
-            XBridge.emitDeviceEvent(
-                appCtx,
-                type = DeviceEvent.TYPE_MIC,
-                action = DeviceEvent.ACTION_CLOSE,
-                packageName = pkg,
-                api = "AudioRecord",
-                detail = "stop"
-            )
+            MicEventRelay.onJavaStop(appCtx, pkg, detail = "stop")
         }
         return HookDecision.Proceed
     }
@@ -356,14 +345,7 @@ object AudioRecordHook {
         toRelease?.release()
         if (wasOpened) {
             MicSessionTracker.onSessionStopped()
-            XBridge.emitDeviceEvent(
-                appCtx,
-                type = DeviceEvent.TYPE_MIC,
-                action = DeviceEvent.ACTION_CLOSE,
-                packageName = pkg,
-                api = "AudioRecord",
-                detail = "release"
-            )
+            MicEventRelay.onJavaStop(appCtx, pkg, detail = "release")
         }
         return HookDecision.Proceed
     }
