@@ -9,6 +9,7 @@ find_package(shadowhook REQUIRED CONFIG)
 enable_language(ASM)
 
 set(GLASS_SOURCES
+    glass/glass_pcm_pump.cpp
     glass/glass_aaudio.cpp
     glass/glass_audiorecord.cpp
     glass/glass_opensl.cpp

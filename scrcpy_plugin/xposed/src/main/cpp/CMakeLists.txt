@@ -8,6 +8,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(shadowhook REQUIRED CONFIG)
 
 add_library(scrcpy_plugin_native SHARED
+    glass_pcm_pump.cpp
     glass_jni.cpp
     glass_aaudio.cpp
     glass_opensl.cpp

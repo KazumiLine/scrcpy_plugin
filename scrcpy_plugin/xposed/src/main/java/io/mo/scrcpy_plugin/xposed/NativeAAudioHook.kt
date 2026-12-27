@@ -100,7 +100,36 @@ object NativeAAudioHook {
             while (true) {
                 try {
                     val pkg = pollerCallerPackage
-                    if (!MicInjectGate.shouldInject(ctx, pkg)) {
+
+                    // 先 drain native 統計並更新 native 活動狀態，再判斷 gate。
+                    // 舊順序是先查 gate：背景 + 全 native 錄音（WhatsApp）時 gate 直接關閉，
+                    // 下面的 nativeRecentlyActive 永遠輪不到。
+                    val stats = nativeDrainStats()  // [reads, bytes, sr, ch]
+                    if (stats != null && stats.size >= 4) {
+                        val reads = stats[0]
+                        val bytes = stats[1]
+                        val sr = stats[2].toInt()
+                        val ch = stats[3].toInt()
+                        val (emitted, idle) = MicInjectPolicy.updateNativeActivity(
+                            micOpenEmitted, idlePolls, reads, bytes
+                        )
+                        micOpenEmitted = emitted
+                        idlePolls = idle
+                        if (reads > 0 && bytes > 0) {
+                            XBridge.reportInterceptBatch(
+                                ctx, pkg,
+                                deltaReads = reads.toInt(),
+                                deltaBytes = bytes,
+                                sampleRate = sr, channels = ch
+                            )
+                            lastActiveSr = sr
+                            lastActiveCh = ch
+                        }
+                    }
+                    val nativeRecentlyActive =
+                        MicInjectPolicy.nativeRecentlyActive(micOpenEmitted, idlePolls)
+
+                    if (!MicInjectGate.shouldInject(ctx, pkg, nativeRecentlyActive)) {
                         if (hasPushedFd) clearPushedFdIfNeeded()
                         pcmFailStreak = 0
                         pcmRetryAfterUptimeMs = 0L
@@ -123,7 +152,6 @@ object NativeAAudioHook {
                     val foreground = io.mo.scrcpy_plugin.xposed.camera.CameraInjectGate
                         .isProcessForeground(ctx)
                     val recording = MicSessionTracker.hasActiveSession()
-                    val nativeRecentlyActive = micOpenEmitted && idlePolls < 6
                     if (wantPcm && (foreground || recording || nativeRecentlyActive)) {
                         ensurePcmFd(ctx)
                     } else if (hasPushedFd) {
@@ -132,36 +160,10 @@ object NativeAAudioHook {
                         pcmRetryAfterUptimeMs = 0L
                     }
                     }
-
-                    // 4.3 上报统计——native 已经聚合好了，走 batch 接口。
+                    // 4.3 统计已在本轮开头 drain 並更新 native 活動狀態。
                     // Do NOT emit mic open/close here: AudioRecord Java hooks own
                     // lifecycle for this process. Heuristic stream_idle (~1.5s)
                     // was falsely closing sessions while AudioRecord still recorded.
-                    val stats = nativeDrainStats()  // [reads, bytes, sr, ch]
-                    if (stats != null && stats.size >= 4) {
-                        val reads = stats[0].toInt()
-                        val bytes = stats[1]
-                        val sr = stats[2].toInt()
-                        val ch = stats[3].toInt()
-                        if (reads > 0 && bytes > 0) {
-                            XBridge.reportInterceptBatch(
-                                ctx, pkg,
-                                deltaReads = reads,
-                                deltaBytes = bytes,
-                                sampleRate = sr, channels = ch
-                            )
-                            lastActiveSr = sr
-                            lastActiveCh = ch
-                            idlePolls = 0
-                            micOpenEmitted = true
-                        } else if (micOpenEmitted) {
-                            idlePolls++
-                            if (idlePolls >= 6) {
-                                micOpenEmitted = false
-                                idlePolls = 0
-                            }
-                        }
-                    }
                 } catch (t: Throwable) {
                     android.util.Log.w(TAG, "poller iter error: ${t.message}")
                 }

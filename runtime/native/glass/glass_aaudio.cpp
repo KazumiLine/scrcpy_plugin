@@ -1,4 +1,5 @@
 #include "glass_aaudio.h"
+#include "glass_pcm_pump.h"
 #include "glass_log.h"
 
 #include <aaudio/AAudio.h>
@@ -16,14 +17,9 @@ namespace glass {
 static std::atomic<int32_t> g_decision{static_cast<int32_t>(Decision::REAL_MIC)};
 static std::atomic<bool> g_hook_installed{false};
 
-struct PcmFdState {
-    int fd = -1;
-    int32_t sample_rate = 0;
-    int32_t channels = 0;
-};
-
-static std::mutex g_fd_mutex;
-static PcmFdState g_fd_state;
+// PCM 來源：reader 線程 + 約 80ms ring buffer（滿時丟最舊）。
+// 音訊 callback 不再直接 read() pipe，也不會被 pipe 阻塞。
+static PcmPump g_pump;
 
 static std::atomic<uint64_t> g_pending_reads{0};
 static std::atomic<uint64_t> g_pending_bytes{0};
@@ -187,21 +183,6 @@ static void fill_comfort_noise(
     }
 }
 
-static int read_full(int fd, uint8_t* buf, int n) {
-    int got = 0;
-    while (got < n) {
-        ssize_t r = ::read(fd, buf + got, n - got);
-        if (r > 0) {
-            got += static_cast<int>(r);
-        } else if (r == 0) {
-            break;
-        } else {
-            if (errno == EINTR) continue;
-            return got > 0 ? got : -1;
-        }
-    }
-    return got;
-}
 
 /**
  * 把虚拟音源填进一个已知格式的输入缓冲。
@@ -218,12 +199,16 @@ enum class FillResult { FILLED, PASS };
  * 不依赖 AAudioStream 的底层填充：把虚拟音源按给定 PCM 格式写进 buffer。
  * AAudio（read / data-callback）与 OpenSL ES 两条路径共用本函数。
  */
+//
+// block_wait_ms：0 表示完全非阻塞（callback / OpenSL / AudioRecord::read 覆寫路徑）；
+// >0 表示 AAudio 阻塞 read 路徑最多等待這麼久。
 static FillResult fill_pcm_impl(
     void* buffer,
     aaudio_format_t dst_fmt,
     int32_t dst_channels,
     int32_t dst_sample_rate,
-    int32_t numFrames
+    int32_t numFrames,
+    int32_t block_wait_ms
 ) {
     if (!buffer || numFrames <= 0 || dst_channels <= 0) return FillResult::PASS;
 
@@ -244,16 +229,10 @@ static FillResult fill_pcm_impl(
     }
 
     // decision == FILE
-    int fd = -1;
-    int32_t src_channels = 1;
-    int32_t src_sample_rate = 48'000;
-    {
-        std::lock_guard<std::mutex> lock(g_fd_mutex);
-        fd = g_fd_state.fd;
-        src_channels = g_fd_state.channels > 0 ? g_fd_state.channels : 1;
-        src_sample_rate = g_fd_state.sample_rate > 0 ? g_fd_state.sample_rate : 48'000;
-    }
-    if (fd < 0) return FillResult::PASS;
+    if (!g_pump.has_source()) return FillResult::PASS;
+    const PcmPump::Format src_fmt = g_pump.format();
+    const int32_t src_channels = src_fmt.channels > 0 ? src_fmt.channels : 1;
+    const int32_t src_sample_rate = src_fmt.sample_rate > 0 ? src_fmt.sample_rate : 48'000;
 
     int32_t need_src_frames = static_cast<int32_t>(
         (static_cast<int64_t>(numFrames) * src_sample_rate + dst_sample_rate - 1) / dst_sample_rate
@@ -264,43 +243,83 @@ static FillResult fill_pcm_impl(
     if (need_bytes > 32 * 1024) return FillResult::PASS;
 
     uint8_t tmp[32 * 1024];
-    int got = read_full(fd, tmp, need_bytes);
-    if (got <= 0) return FillResult::PASS;
+    // 只從 ring buffer 取資料，不做 fd I/O。
+    size_t got = block_wait_ms > 0
+        ? g_pump.pop_blocking(tmp, static_cast<size_t>(need_bytes), block_wait_ms)
+        : g_pump.pop_nonblocking(tmp, static_cast<size_t>(need_bytes));
+    if (!g_pump.has_source()) return FillResult::PASS;
 
-    int got_frames = got / (src_channels * 2);
-    convert_and_write(
-        buffer,
-        dst_fmt,
-        dst_channels,
-        reinterpret_cast<int16_t*>(tmp),
-        got_frames,
-        src_channels,
-        numFrames
-    );
+    const int32_t src_frame_bytes = src_channels * 2;
+    int got_frames = static_cast<int>(got) / src_frame_bytes;
+    if (got_frames <= 0) {
+        // Underrun：注入模式下補 0，不阻塞、也不退回真實麥克風（避免漏出真實聲音）。
+        std::memset(buffer, 0,
+                    static_cast<size_t>(numFrames) * dst_channels * bytes_per_dst_sample(dst_fmt));
+    } else if (got_frames >= need_src_frames) {
+        convert_and_write(
+            buffer,
+            dst_fmt,
+            dst_channels,
+            reinterpret_cast<int16_t*>(tmp),
+            got_frames,
+            src_channels,
+            numFrames
+        );
+    } else {
+        // 部分資料：只填對應時間長度的前段，其餘補 0，避免把短資料拉伸變調。
+        int32_t dst_filled = static_cast<int32_t>(
+            (static_cast<int64_t>(got_frames) * dst_sample_rate) / src_sample_rate
+        );
+        if (dst_filled > numFrames) dst_filled = numFrames;
+        const int32_t dst_frame_bytes = dst_channels * bytes_per_dst_sample(dst_fmt);
+        if (dst_filled > 0) {
+            convert_and_write(
+                buffer,
+                dst_fmt,
+                dst_channels,
+                reinterpret_cast<int16_t*>(tmp),
+                got_frames,
+                src_channels,
+                dst_filled
+            );
+        }
+        if (dst_filled < numFrames) {
+            std::memset(static_cast<uint8_t*>(buffer) + static_cast<size_t>(dst_filled) * dst_frame_bytes,
+                        0,
+                        static_cast<size_t>(numFrames - dst_filled) * dst_frame_bytes);
+        }
+    }
 
     g_pending_reads.fetch_add(1, std::memory_order_relaxed);
-    g_pending_bytes.fetch_add(static_cast<uint64_t>(got), std::memory_order_relaxed);
+    // underrun 時 got==0，但仍要記成 native 錄音活動，否則 poller 會誤判串流閒置而關掉注入。
+    uint64_t accounted = got > 0
+        ? static_cast<uint64_t>(got)
+        : static_cast<uint64_t>(numFrames) * static_cast<uint64_t>(dst_channels) * 2u;
+    g_pending_bytes.fetch_add(accounted, std::memory_order_relaxed);
     g_last_sr.store(dst_sample_rate, std::memory_order_relaxed);
     g_last_ch.store(dst_channels, std::memory_order_relaxed);
     return FillResult::FILLED;
 }
 
-static FillResult fill_input_buffer(AAudioStream* stream, void* buffer, int32_t numFrames) {
+static FillResult fill_input_buffer(
+    AAudioStream* stream, void* buffer, int32_t numFrames, int32_t block_wait_ms
+) {
     if (!stream) return FillResult::PASS;
     int32_t ch = AAudioStream_getChannelCount(stream);
     if (ch <= 0) ch = 1;
     int32_t sr = AAudioStream_getSampleRate(stream);
     if (sr <= 0) sr = 48'000;
     aaudio_format_t fmt = AAudioStream_getFormat(stream);
-    return fill_pcm_impl(buffer, fmt, ch, sr, numFrames);
+    return fill_pcm_impl(buffer, fmt, ch, sr, numFrames, block_wait_ms);
 }
 
 // 导出给 OpenSL ES 路径用（见 glass_aaudio.h）。
+// OpenSL buffer-queue callback 與 AudioRecord::read 覆寫都在即時路徑上，一律非阻塞。
 bool fill_pcm(void* buffer, SampleFmt sf, int32_t channels, int32_t sample_rate, int32_t frames) {
     aaudio_format_t fmt = (sf == SampleFmt::FLOAT)
         ? AAUDIO_FORMAT_PCM_FLOAT
         : AAUDIO_FORMAT_PCM_I16;
-    return fill_pcm_impl(buffer, fmt, channels, sample_rate, frames) == FillResult::FILLED;
+    return fill_pcm_impl(buffer, fmt, channels, sample_rate, frames, 0) == FillResult::FILLED;
 }
 
 // =================== 阻塞 read 路径 ===================
@@ -319,7 +338,15 @@ static aaudio_result_t my_AAudioStream_read(
         return g_orig_AAudioStream_read(stream, buffer, numFrames, timeoutNanos);
     }
 
-    if (fill_input_buffer(stream, buffer, numFrames) == FillResult::FILLED) {
+    // 阻塞 read 路徑：允許在 ring 為空時短暫等待（上限 kMaxBlockingWaitMs / timeout）。
+    int32_t wait_ms = PcmPump::kMaxBlockingWaitMs;
+    if (timeoutNanos == 0) {
+        wait_ms = 0;  // app 要求非阻塞
+    } else if (timeoutNanos > 0) {
+        int64_t t = timeoutNanos / 1'000'000;
+        wait_ms = static_cast<int32_t>(t < wait_ms ? t : wait_ms);
+    }
+    if (fill_input_buffer(stream, buffer, numFrames, wait_ms) == FillResult::FILLED) {
         return numFrames;
     }
 
@@ -361,7 +388,8 @@ static aaudio_data_callback_result_t my_data_callback(
     // 仅对输入流改写；输出流（播放）原样转交。
     if (stream && audioData && numFrames > 0 &&
         AAudioStream_getDirection(stream) == AAUDIO_DIRECTION_INPUT) {
-        if (fill_input_buffer(stream, audioData, numFrames) != FillResult::FILLED) {
+        // data callback 是即時線程：永不阻塞。
+        if (fill_input_buffer(stream, audioData, numFrames, 0) != FillResult::FILLED) {
             // Pass-through: still count for mic open/close events.
             int32_t ch = AAudioStream_getChannelCount(stream);
             if (ch <= 0) ch = 1;
@@ -450,19 +478,10 @@ Decision get_decision() {
 }
 
 void set_pcm_fd(int fd, int32_t sample_rate, int32_t channels) {
-    int old_fd = -1;
-    {
-        std::lock_guard<std::mutex> lock(g_fd_mutex);
-        old_fd = g_fd_state.fd;
-        g_fd_state.fd = fd;
-        g_fd_state.sample_rate = sample_rate;
-        g_fd_state.channels = channels > 0 ? channels : 1;
-    }
-
-    if (old_fd >= 0 && old_fd != fd) {
-        ::close(old_fd);
-    }
-    LOGI("set_pcm_fd fd=%d sr=%d ch=%d", fd, sample_rate, channels);
+    // pump 接手 fd 所有權：會先停掉並 join 舊 reader，再 close 舊 fd。
+    g_pump.set_fd(fd, sample_rate, channels > 0 ? channels : 1);
+    LOGI("set_pcm_fd fd=%d sr=%d ch=%d ring=%zuB", fd, sample_rate, channels,
+         g_pump.capacity_bytes());
 }
 
 void drain_stats(
